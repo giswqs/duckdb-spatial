@@ -241,6 +241,46 @@ SELECT * EXCLUDE geometry, ST_Transform(geometry, 'EPSG:4326', 'EPSG:5070', true
 
 ### When and How to Use ST_Transform
 
+Before transforming a dataset, look for its coordinate reference system (CRS) in the publisher's metadata or format specification. Plain CSV usually has no CRS metadata of its own. Column names and coordinate ranges help you check an interpretation, but cannot establish the CRS. In [RFC 7946 GeoJSON](https://www.rfc-editor.org/rfc/rfc7946#section-4), positions are longitude, latitude in WGS 84 decimal degrees.
+
+[Bordeaux Métropole's bicycle-parking export](https://datahub.bordeaux-metropole.fr/explore/dataset/st_station_velo_p/) has both a `Geo Point` text field and a `Geo Shape` GeoJSON field. In this [dated CSV snapshot](https://spreadsheettoapp.ai/examples/bordeaux-bike-parking/source.csv), the text field puts latitude first. Compare it against the two axes of the GeoJSON geometry before choosing how to construct your points. The example uses the Spatial extension loaded above.
+
+```{code-cell} ipython3
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from urllib.request import urlretrieve
+
+snapshot_url = "https://spreadsheettoapp.ai/examples/bordeaux-bike-parking/source.csv"
+
+with TemporaryDirectory() as temp_dir:
+    snapshot = Path(temp_dir) / "bordeaux-bike-parking.csv"
+    urlretrieve(snapshot_url, snapshot)
+    counts = con.execute(
+        """
+        WITH points AS (
+            SELECT
+                CAST(split_part("Geo Point", ',', 1) AS DOUBLE) AS latitude,
+                CAST(split_part("Geo Point", ',', 2) AS DOUBLE) AS longitude,
+                ST_GeomFromGeoJSON("Geo Shape") AS geom
+            FROM read_csv(?, delim=';', header=true)
+        )
+        SELECT count(*) AS rows_checked,
+               count(*) FILTER (
+                   WHERE ST_X(geom) = longitude AND ST_Y(geom) = latitude
+               ) AS longitude_latitude_matches,
+               count(*) FILTER (
+                   WHERE ST_X(geom) = latitude AND ST_Y(geom) = longitude
+               ) AS latitude_longitude_matches
+        FROM points
+        """,
+        [str(snapshot)],
+    ).fetchone()
+
+print(counts)
+```
+
+The result is `(224, 224, 0)`: all 224 records agree with the GeoJSON geometry after putting longitude first. Both numbers fall in legal longitude and latitude ranges here, so a range check alone would miss the swap. To construct a point from the text field, use `ST_Point(longitude, latitude)`. When transforming those points with `ST_Transform`, specify their source CRS and pass `always_xy := true` so the geographic input is read as longitude (x) and latitude (y).
+
 ### Practical Transformation Example in Joins
 
 ```{code-cell} ipython3
